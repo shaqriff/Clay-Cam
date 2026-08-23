@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>CLAY CAM — rendu scan 3D en direct</title>
+<style>
+  :root{
+    --bg:#0b0b0c;
+    --panel:#141416;
+    --line:#26262a;
+    --ink:#e8e6e1;
+    --dim:#8a8a90;
+    --hot:#c9ff2e;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{height:100%;margin:0}
+  body{
+    background:var(--bg);color:var(--ink);
+    font:500 13px/1.35 ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+    display:flex;flex-direction:column;
+    padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    overflow:hidden;
+  }
+  header{
+    display:flex;align-items:baseline;gap:10px;
+    padding:12px 14px 10px;border-bottom:1px solid var(--line);
+  }
+  h1{margin:0;font-size:13px;letter-spacing:.18em;font-weight:700}
+  header span{color:var(--dim);font-size:11px;letter-spacing:.06em}
+  #stage{
+    flex:1;position:relative;display:flex;align-items:center;justify-content:center;
+    background:
+      repeating-linear-gradient(45deg,#101012 0 8px,#0d0d0f 8px 16px);
+    overflow:hidden;touch-action:none;
+  }
+  canvas{max-width:100%;max-height:100%;display:block;cursor:crosshair}
+  video{display:none}
+  #puck{
+    position:absolute;width:34px;height:34px;border-radius:50%;
+    border:1px solid var(--hot);pointer-events:none;opacity:.85;
+    display:none;transform:translate(-50%,-50%);
+    box-shadow:0 0 0 1px #0009 inset;
+  }
+  #puck::after{content:"";position:absolute;inset:14px;background:var(--hot);border-radius:50%}
+  #boot{
+    position:absolute;inset:0;display:flex;flex-direction:column;
+    align-items:center;justify-content:center;gap:14px;text-align:center;padding:24px;
+  }
+  #boot p{color:var(--dim);max-width:34ch;margin:0;line-height:1.6}
+  button{
+    font:inherit;color:var(--ink);background:var(--panel);
+    border:1px solid var(--line);border-radius:2px;padding:9px 12px;cursor:pointer;
+    letter-spacing:.06em;
+  }
+  button:hover{border-color:#3d3d44}
+  button:focus-visible{outline:2px solid var(--hot);outline-offset:2px}
+  button.on{border-color:var(--hot);color:var(--hot)}
+  .big{padding:14px 20px;letter-spacing:.14em;font-weight:700}
+  #bar{
+    display:flex;gap:6px;padding:10px 12px;border-top:1px solid var(--line);
+    overflow-x:auto;scrollbar-width:none;
+  }
+  #bar::-webkit-scrollbar{display:none}
+  #bar button{white-space:nowrap;flex:0 0 auto}
+  #rec.live{border-color:#ff3b30;color:#ff3b30}
+  #panel{
+    border-top:1px solid var(--line);background:var(--panel);
+    padding:12px 14px 16px;display:none;
+    grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:10px 22px;
+    max-height:44vh;overflow:auto;
+  }
+  #panel.open{display:grid}
+  .row{display:grid;grid-template-columns:1fr auto;align-items:center;gap:2px 8px}
+  .row label{color:var(--dim);font-size:11px;letter-spacing:.08em}
+  .row output{font-variant-numeric:tabular-nums;font-size:11px;color:var(--ink)}
+  input[type=range]{grid-column:1/-1;width:100%;accent-color:var(--hot);margin:2px 0 0}
+  .presets{grid-column:1/-1;display:flex;gap:6px;flex-wrap:wrap;padding-bottom:4px}
+  .presets button{padding:6px 10px;font-size:11px}
+  .note{grid-column:1/-1;color:var(--dim);font-size:11px;line-height:1.6;border-top:1px solid var(--line);padding-top:10px}
+  @media (prefers-reduced-motion:no-preference){#rec.live{animation:blink 1s steps(2,end) infinite}}
+  @keyframes blink{50%{opacity:.35}}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>CLAY CAM</h1><span id="status">caméra éteinte</span>
+</header>
+
+<div id="stage">
+  <canvas id="gl"></canvas>
+  <div id="puck"></div>
+  <video id="vid" playsinline muted autoplay></video>
+  <div id="boot">
+    <button class="big" id="start">ALLUMER LA CAMÉRA</button>
+    <p>Le flux reste sur ton appareil : rien n'est envoyé ni enregistré ailleurs.</p>
+    <button id="pickfile">…ou tester sur une image / vidéo</button>
+    <input type="file" id="file" accept="image/*,video/*" hidden>
+  </div>
+</div>
+
+<div id="bar">
+  <button id="toggle">RÉGLAGES</button>
+  <button id="flip">MIROIR</button>
+  <button id="swap">CAM AV/AR</button>
+  <button id="shot">PHOTO</button>
+  <button id="rec">REC</button>
+</div>
+
+<div id="panel">
+  <div class="presets">
+    <button data-preset="clay" class="on">Clay</button>
+    <button data-preset="scan">Scan 3D</button>
+    <button data-preset="ghost">Fantôme</button>
+    <button data-preset="soft">Doux</button>
+  </div>
+  <div class="row"><label for="relief">Relief</label><output id="o-relief"></output><input type="range" id="relief" min="0" max="60" step="0.5"></div>
+  <div class="row"><label for="radius">Lissage</label><output id="o-radius"></output><input type="range" id="radius" min="0.5" max="8" step="0.1"></div>
+  <div class="row"><label for="ambient">Lumière ambiante</label><output id="o-ambient"></output><input type="range" id="ambient" min="0" max="1" step="0.01"></div>
+  <div class="row"><label for="cavity">Creux / cavité</label><output id="o-cavity"></output><input type="range" id="cavity" min="0" max="1" step="0.01"></div>
+  <div class="row"><label for="exposure">Exposition</label><output id="o-exposure"></output><input type="range" id="exposure" min="0.4" max="2.2" step="0.01"></div>
+  <div class="row"><label for="contrast">Contraste</label><output id="o-contrast"></output><input type="range" id="contrast" min="0.3" max="3" step="0.01"></div>
+  <div class="row"><label for="floor">Noir du fond</label><output id="o-floor"></output><input type="range" id="floor" min="0" max="0.9" step="0.01"></div>
+  <div class="row"><label for="quality">Définition</label><output id="o-quality"></output><input type="range" id="quality" min="320" max="1440" step="40"></div>
+  <p class="note">Glisse un doigt (ou la souris) sur l'image pour déplacer la lumière.</p>
+</div>
+
+<script>
+const V = `
+attribute vec2 aPos;
+varying vec2 vUv;
+void main(){ vUv = aPos*0.5+0.5; gl_Position = vec4(aPos,0.0,1.0); }`;
+
+const F = `
+precision highp float;
+varying vec2 vUv;
+uniform sampler2D uTex;
+uniform vec2 uTexel;
+uniform float uRelief,uRadius,uAmbient,uCavity,uExposure,uContrast,uFloor,uMirror;
+uniform vec2 uLight;
+
+float lum(vec2 uv){
+  vec3 c = texture2D(uTex, uv).rgb;
+  return dot(c, vec3(0.2126,0.7152,0.0722));
+}
+float blur(vec2 uv, float r){
+  vec2 t = uTexel*r;
+  float s = lum(uv)*4.0;
+  s += (lum(uv+vec2(t.x,0.0))+lum(uv-vec2(t.x,0.0))+lum(uv+vec2(0.0,t.y))+lum(uv-vec2(0.0,t.y)))*2.0;
+  s += lum(uv+t)+lum(uv-t)+lum(uv+vec2(t.x,-t.y))+lum(uv+vec2(-t.x,t.y));
+  return s/16.0;
+}
+void main(){
+  vec2 uv = vUv;
+  if(uMirror > 0.5) uv.x = 1.0-uv.x;
+  vec2 t = uTexel*uRadius;
+
+  float l  = blur(uv,uRadius);
+  float dx = blur(uv+vec2(t.x,0.0),uRadius) - blur(uv-vec2(t.x,0.0),uRadius);
+  float dy = blur(uv+vec2(0.0,t.y),uRadius) - blur(uv-vec2(0.0,t.y),uRadius);
+
+  vec3 N = normalize(vec3(-dx*uRelief, -dy*uRelief, 1.0));
+  vec3 L = normalize(vec3(uLight, 0.85));
+  float diff = clamp(dot(N,L)*0.5+0.5, 0.0, 1.0);
+  diff = pow(diff, 1.35);
+
+  float wide = blur(uv, uRadius*4.0);
+  float cav  = clamp((l-wide)*5.0+0.5, 0.0, 1.0);
+
+  float base = clamp((l-0.5)*uContrast+0.5, 0.0, 1.0)*uExposure;
+  base = clamp(base, 0.0, 1.0);
+
+  float shade = uAmbient + (1.0-uAmbient)*diff;
+  float g = mix(uFloor, 1.0, base)*shade;
+  g = mix(g, g*mix(0.55,1.2,cav), uCavity);
+  g = clamp(g, 0.0, 1.0);
+  gl_FragColor = vec4(vec3(g),1.0);
+}`;
+
+const cv=document.getElementById('gl'), vid=document.getElementById('vid');
+const gl=cv.getContext('webgl',{preserveDrawingBuffer:true,antialias:false,alpha:false});
+if(!gl){document.getElementById('status').textContent='WebGL indisponible';}
+
+function sh(type,src){const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);
+  if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))console.error(gl.getShaderInfoLog(s));return s;}
+const prog=gl.createProgram();
+gl.attachShader(prog,sh(gl.VERTEX_SHADER,V));
+gl.attachShader(prog,sh(gl.FRAGMENT_SHADER,F));
+gl.linkProgram(prog);gl.useProgram(prog);
+
+const buf=gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER,buf);
+gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
+const loc=gl.getAttribLocation(prog,'aPos');
+gl.enableVertexAttribArray(loc);gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
+
+const tex=gl.createTexture();
+gl.bindTexture(gl.TEXTURE_2D,tex);
+gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
+gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,true);
+
+const U={};['uTexel','uRelief','uRadius','uAmbient','uCavity','uExposure','uContrast','uFloor','uMirror','uLight']
+  .forEach(n=>U[n]=gl.getUniformLocation(prog,n));
+
+const P={relief:22,radius:2.2,ambient:.38,cavity:.55,exposure:1.15,contrast:1.15,floor:.06,quality:720};
+const PRESETS={
+  clay :{relief:22,radius:2.2,ambient:.38,cavity:.55,exposure:1.15,contrast:1.15,floor:.06},
+  scan :{relief:38,radius:1.4,ambient:.22,cavity:.85,exposure:1.35,contrast:1.6,floor:.02},
+  ghost:{relief:14,radius:3.6,ambient:.55,cavity:.25,exposure:1.6,contrast:.75,floor:.3},
+  soft :{relief:10,radius:5,ambient:.6,cavity:.2,exposure:1.05,contrast:.9,floor:.12}
+};
+let light={x:-0.45,y:0.55}, mirror=true, source=null, facing='user';
+
+const ids=['relief','radius','ambient','cavity','exposure','contrast','floor','quality'];
+ids.forEach(id=>{
+  const el=document.getElementById(id),out=document.getElementById('o-'+id);
+  el.value=P[id];out.textContent=fmt(id,P[id]);
+  el.addEventListener('input',()=>{P[id]=+el.value;out.textContent=fmt(id,P[id]);if(id==='quality')resize();});
+});
+function fmt(id,v){return id==='quality'?v+'px':(+v).toFixed(2);}
+function syncUI(){ids.forEach(id=>{const el=document.getElementById(id);el.value=P[id];document.getElementById('o-'+id).textContent=fmt(id,P[id]);});}
+document.querySelectorAll('[data-preset]').forEach(b=>b.addEventListener('click',()=>{
+  Object.assign(P,PRESETS[b.dataset.preset]);syncUI();
+  document.querySelectorAll('[data-preset]').forEach(x=>x.classList.toggle('on',x===b));
+}));
+
+document.getElementById('toggle').addEventListener('click',e=>{
+  const p=document.getElementById('panel');p.classList.toggle('open');
+  e.currentTarget.classList.toggle('on',p.classList.contains('open'));
+});
+document.getElementById('flip').addEventListener('click',e=>{mirror=!mirror;e.currentTarget.classList.toggle('on',mirror);});
+document.getElementById('flip').classList.add('on');
+
+const stage=document.getElementById('stage'),puck=document.getElementById('puck');
+function aim(e){
+  const r=cv.getBoundingClientRect();
+  const px=(e.touches?e.touches[0].clientX:e.clientX), py=(e.touches?e.touches[0].clientY:e.clientY);
+  light.x=((px-r.left)/r.width)*2-1;
+  light.y=-(((py-r.top)/r.height)*2-1);
+  puck.style.display='block';puck.style.left=(px-stage.getBoundingClientRect().left)+'px';
+  puck.style.top=(py-stage.getBoundingClientRect().top)+'px';
+}
+let dragging=false;
+stage.addEventListener('pointerdown',e=>{dragging=true;aim(e);});
+stage.addEventListener('pointermove',e=>{if(dragging)aim(e);});
+addEventListener('pointerup',()=>dragging=false);
+
+async function startCam(){
+  try{
+    if(source&&source.getTracks)source.getTracks().forEach(t=>t.stop());
+    source=await navigator.mediaDevices.getUserMedia({video:{facingMode:facing,width:{ideal:1280}},audio:false});
+    vid.srcObject=source;await vid.play();
+    document.getElementById('boot').style.display='none';
+    document.getElementById('status').textContent='en direct';
+    resize();
+  }catch(err){
+    document.getElementById('status').textContent='caméra refusée';
+    document.querySelector('#boot p').textContent =
+      "Accès caméra bloqué ici. Ouvre le fichier directement dans ton navigateur et autorise la caméra — ou teste l'effet sur une image.";
+  }
+}
+document.getElementById('start').addEventListener('click',startCam);
+document.getElementById('swap').addEventListener('click',()=>{facing=facing==='user'?'environment':'user';startCam();});
+
+document.getElementById('pickfile').addEventListener('click',()=>document.getElementById('file').click());
+document.getElementById('file').addEventListener('change',e=>{
+  const f=e.target.files[0];if(!f)return;
+  const url=URL.createObjectURL(f);
+  if(f.type.startsWith('image/')){
+    const img=new Image();img.onload=()=>{source=img;document.getElementById('boot').style.display='none';
+      document.getElementById('status').textContent='image test';resize();};img.src=url;
+  }else{
+    vid.srcObject=null;vid.src=url;vid.loop=true;vid.play();source=vid;
+    document.getElementById('boot').style.display='none';
+    document.getElementById('status').textContent='vidéo test';
+    vid.addEventListener('loadedmetadata',resize,{once:true});
+  }
+});
+
+function srcSize(){
+  if(source===vid||source&&source.getTracks) return [vid.videoWidth,vid.videoHeight];
+  if(source instanceof Image) return [source.naturalWidth,source.naturalHeight];
+  return [0,0];
+}
+function resize(){
+  const [w,h]=srcSize();if(!w||!h)return;
+  const scale=Math.min(1,P.quality/Math.max(w,h));
+  cv.width=Math.round(w*scale);cv.height=Math.round(h*scale);
+  gl.viewport(0,0,cv.width,cv.height);
+}
+addEventListener('resize',resize);
+
+function frame(){
+  requestAnimationFrame(frame);
+  if(!source)return;
+  const el=(source instanceof Image)?source:vid;
+  if(el!==vid?false:(vid.readyState<2))return;
+  if(!cv.width)resize();
+  try{gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB,gl.RGB,gl.UNSIGNED_BYTE,el);}catch(e){return;}
+  gl.uniform2f(U.uTexel,1/cv.width,1/cv.height);
+  gl.uniform1f(U.uRelief,P.relief);
+  gl.uniform1f(U.uRadius,P.radius);
+  gl.uniform1f(U.uAmbient,P.ambient);
+  gl.uniform1f(U.uCavity,P.cavity);
+  gl.uniform1f(U.uExposure,P.exposure);
+  gl.uniform1f(U.uContrast,P.contrast);
+  gl.uniform1f(U.uFloor,P.floor);
+  gl.uniform1f(U.uMirror,mirror?1:0);
+  gl.uniform2f(U.uLight,light.x,light.y);
+  gl.drawArrays(gl.TRIANGLES,0,3);
+}
+frame();
+
+document.getElementById('shot').addEventListener('click',()=>{
+  cv.toBlob(b=>{
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(b);a.download='claycam-'+Date.now()+'.png';a.click();
+  });
+});
+
+let mr=null,chunks=[];
+document.getElementById('rec').addEventListener('click',e=>{
+  const btn=e.currentTarget;
+  if(mr&&mr.state==='recording'){mr.stop();return;}
+  const types=['video/mp4;codecs=avc1','video/webm;codecs=vp9','video/webm'];
+  const type=types.find(t=>window.MediaRecorder&&MediaRecorder.isTypeSupported(t));
+  if(!type){document.getElementById('status').textContent="enregistrement non supporté";return;}
+  chunks=[];
+  mr=new MediaRecorder(cv.captureStream(30),{mimeType:type});
+  mr.ondataavailable=ev=>ev.data.size&&chunks.push(ev.data);
+  mr.onstop=()=>{
+    const blob=new Blob(chunks,{type});
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(blob);
+    a.download='claycam-'+Date.now()+(type.includes('mp4')?'.mp4':'.webm');a.click();
+    btn.classList.remove('live');btn.textContent='REC';
+    document.getElementById('status').textContent='en direct';
+  };
+  mr.start();btn.classList.add('live');btn.textContent='STOP';
+  document.getElementById('status').textContent='enregistrement…';
+});
+</script>
+</body>
+</html>
